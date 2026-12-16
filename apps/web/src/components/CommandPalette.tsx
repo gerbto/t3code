@@ -89,6 +89,7 @@ import {
   UserPlusIcon,
   WorkflowIcon,
 } from "lucide-react";
+import { navigateUnreadThread } from "../unreadThreadNavigation";
 import { openThreadFind } from "./chat/threadFindStore";
 import { preloadThreadPullRequestsPanel } from "./chat/rightPanelSurfacePreload";
 import { dispatchPreviewAction } from "./preview/previewActionBus";
@@ -1889,6 +1890,22 @@ function OpenCommandPaletteDialog(props: {
   }
 
   actionItems.push(...currentThreadActionItems);
+  for (const [command, title] of [
+    ["thread.unread.next", gt`Next Unread Thread`],
+    ["thread.unread.previousInProject", gt`Previous Unread Thread in Project`],
+  ] as const) {
+    actionItems.push({
+      kind: "action",
+      value: `action:${command}`,
+      title,
+      searchTerms: [title],
+      icon: <MessageSquareIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: command,
+      run: async () => {
+        navigateUnreadThread(command);
+      },
+    });
+  }
 
   actionItems.push({
     kind: "action",

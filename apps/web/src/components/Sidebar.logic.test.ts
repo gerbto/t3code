@@ -19,6 +19,7 @@ import {
   getFallbackThreadIdAfterDelete,
   pinOrderKeyBetween,
   resolveSidebarSweepKeys,
+  resolveUnreadThread,
   resolveThreadStatusPill,
   resolveSidebarDropTarget,
   sidebarMarkerId,
@@ -1154,5 +1155,42 @@ describe("applySidebarThreadDrop", () => {
         (thread) => thread.id,
       ),
     ).toEqual(["b1", "a2"]);
+  });
+});
+
+describe("resolveUnreadThread", () => {
+  const threads = ["first", "other-project", "current", "read", "last"];
+  const isUnread = (thread: string) => !["other-project", "read"].includes(thread);
+
+  it("skips ineligible threads and wraps without revisiting the current thread", () => {
+    expect(resolveUnreadThread({ threads, currentIndex: 2, direction: "next", isUnread })).toBe(
+      "last",
+    );
+    expect(resolveUnreadThread({ threads, currentIndex: 4, direction: "next", isUnread })).toBe(
+      "first",
+    );
+    expect(resolveUnreadThread({ threads, currentIndex: 2, direction: "previous", isUnread })).toBe(
+      "first",
+    );
+    expect(resolveUnreadThread({ threads, currentIndex: 0, direction: "previous", isUnread })).toBe(
+      "last",
+    );
+    expect(
+      resolveUnreadThread({
+        threads,
+        currentIndex: 2,
+        direction: "next",
+        isUnread: (thread) => thread === "current",
+      }),
+    ).toBeUndefined();
+  });
+
+  it("starts at the appropriate end when there is no open thread in the list", () => {
+    expect(resolveUnreadThread({ threads, currentIndex: -1, direction: "next", isUnread })).toBe(
+      "first",
+    );
+    expect(
+      resolveUnreadThread({ threads, currentIndex: -1, direction: "previous", isUnread }),
+    ).toBe("last");
   });
 });
