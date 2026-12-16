@@ -144,6 +144,12 @@ import { useProjectPin } from "../hooks/useProjectGroupUpdate";
 import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
 import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
 import { registerAdvanceToNextThread } from "../advanceToNextThread";
+import {
+  isUnreadThreadCommand,
+  registerUnreadThreadNavigation,
+  type UnreadThreadCommand,
+} from "../unreadThreadNavigation";
+import { hasUnseenCompletion } from "@t3tools/client-runtime/state/thread-status";
 import { registerSettleAndAdvance, registerSnoozeAndAdvance } from "../settleAndAdvance";
 import { resolveThreadActionProjectRef, startNewThreadFromContext } from "../lib/chatThreadActions";
 import { useClientSettings } from "../hooks/useSettings";
@@ -216,6 +222,8 @@ import {
   threadGroupDestinations,
   planSidebarThreadDrop,
   resolveAdjacentThreadId,
+  resolveThreadLastVisitedAt,
+  resolveUnreadThread,
   resolveSidebarSweepKeys,
   resolveSidebarDropTarget,
   resolveSidebarDropVerb,
@@ -598,33 +606,32 @@ function useSidebarThreads(input: {
     visibleSnoozedThreads,
     visibleWorkingThreads,
   } = shelves;
-  const projectFolders =
+  const fullProjectFolders =
     folderGroups === null
       ? null
-      : groupSidebarThreadsByProject(folderGroups, activeThreads, keepEmpty).map((folder) => {
-          const collapsed = !resolveProjectExpanded(
-            projectExpandedById,
-            sidebarFolderExpansionKeys(folder.group),
-          );
-          const showAll = !collapsed && showAllFolderKeys.has(folder.group.projectKey);
-          // A closed folder previews nothing; either way the open thread stays listed.
-          const previewCount = collapsed ? 0 : PROJECT_FOLDER_PREVIEW_COUNT;
-          const tail = folder.threads.slice(previewCount);
-          const hidden = tail.filter((thread) => threadShellKey(thread) !== routeRowThreadKey);
-          const listsAll = showAll || hidden.length === 0;
-          return {
-            group: folder.group,
-            collapsed,
-            threads: listsAll
-              ? folder.threads
-              : [
-                  ...folder.threads.slice(0, previewCount),
-                  ...routeThreadOnly(tail, routeRowThreadKey),
-                ],
-            hiddenThreads: listsAll ? EMPTY_THREADS : hidden,
-            canShowLess: showAll && hidden.length > 0,
-          };
-        });
+      : groupSidebarThreadsByProject(folderGroups, activeThreads, keepEmpty);
+  const projectFolders =
+    fullProjectFolders?.map((folder) => {
+      const collapsed = !resolveProjectExpanded(
+        projectExpandedById,
+        sidebarFolderExpansionKeys(folder.group),
+      );
+      const showAll = !collapsed && showAllFolderKeys.has(folder.group.projectKey);
+      // A closed folder previews nothing; either way the open thread stays listed.
+      const previewCount = collapsed ? 0 : PROJECT_FOLDER_PREVIEW_COUNT;
+      const tail = folder.threads.slice(previewCount);
+      const hidden = tail.filter((thread) => threadShellKey(thread) !== routeRowThreadKey);
+      const listsAll = showAll || hidden.length === 0;
+      return {
+        group: folder.group,
+        collapsed,
+        threads: listsAll
+          ? folder.threads
+          : [...folder.threads.slice(0, previewCount), ...routeThreadOnly(tail, routeRowThreadKey)],
+        hiddenThreads: listsAll ? EMPTY_THREADS : hidden,
+        canShowLess: showAll && hidden.length > 0,
+      };
+    }) ?? null;
   const orderedThreads = [
     ...pinnedThreads,
     ...(projectFolders === null
@@ -685,6 +692,13 @@ function useSidebarThreads(input: {
     visibleSnoozedThreads,
     visibleWorkingThreads,
     orderedThreadKeys: orderedThreads.map(threadShellKey),
+    unreadNavigationOrder: [
+      ...pinnedThreads,
+      ...(fullProjectFolders?.flatMap((folder) => folder.threads) ?? activeThreads),
+      ...workingThreads,
+      ...snoozedThreads,
+      ...settledThreads,
+    ],
     threadByKey: new Map(orderedThreads.map((thread) => [threadShellKey(thread), thread] as const)),
     settledThreadKeys: new Set(settledThreads.map(threadShellKey)),
     snoozedThreadKeys: new Set(snoozedThreads.map(threadShellKey)),
@@ -1420,6 +1434,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     visibleSnoozedThreads,
     visibleWorkingThreads,
     orderedThreadKeys: allOrderedThreadKeys,
+    unreadNavigationOrder,
     threadByKey,
     settledThreadKeys,
     snoozedThreadKeys,
@@ -3536,6 +3551,40 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       handleThreadContextMenu(threadRef, position, source, true),
   );
 
+  const navigateUnread = useStableCallback((command: UnreadThreadCommand) => {
+    const previousInProject = command === "thread.unread.previousInProject";
+    const project = routeThreadRef ? readThreadShell(routeThreadRef) : routeDraftThread;
+    if (previousInProject && !project) return;
+    const localVisits = useUiStateStore.getState().threadLastVisitedAtById;
+    const target = resolveUnreadThread({
+      threads: unreadNavigationOrder,
+      currentIndex: unreadNavigationOrder.findIndex(
+        (thread) => threadShellKey(thread) === routeRowThreadKey,
+      ),
+      direction: previousInProject ? "previous" : "next",
+      isUnread: (candidate) => {
+        const thread = readThreadShell(scopeThreadRef(candidate.environmentId, candidate.id));
+        return (
+          thread !== null &&
+          thread.archivedAt === null &&
+          (!previousInProject ||
+            (thread.environmentId === project?.environmentId &&
+              thread.projectId === project?.projectId)) &&
+          hasUnseenCompletion({
+            ...thread,
+            lastVisitedAt: resolveThreadLastVisitedAt(
+              thread.lastVisitedAt,
+              localVisits[threadShellKey(thread)],
+            ),
+          })
+        );
+      },
+    });
+    if (target) navigateToThread(scopeThreadRef(target.environmentId, target.id));
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- supplies sidebar order to command palette actions
+  useEffect(() => registerUnreadThreadNavigation(navigateUnread), [navigateUnread]);
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to window keydown for thread navigation shortcuts using the current thread list
   useEffect(() => {
     const onWindowKeyDown = (event: KeyboardEvent, capture: boolean) => {
@@ -3547,7 +3596,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         platform: navigator.platform,
         matchCommand: (candidate) =>
           capture
-            ? threadTraversalDirectionFromCommand(candidate) !== null
+            ? threadTraversalDirectionFromCommand(candidate) !== null ||
+              isUnreadThreadCommand(candidate)
             : threadJumpIndexFromCommand(candidate) !== null,
         readContext: () => threadShortcutContext(routeThreadRef),
       });
@@ -3567,8 +3617,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       // bubble phase, because focused widgets (the SSH host suggestions) claim them.
       const traversalDirection = capture ? threadTraversalDirectionFromCommand(command) : null;
       const jumpIndex = capture ? null : threadJumpIndexFromCommand(command ?? "");
-      if (traversalDirection === null && jumpIndex === null) return;
+      const unreadCommand = capture && isUnreadThreadCommand(command) ? command : null;
+      if (traversalDirection === null && jumpIndex === null && unreadCommand === null) return;
       if (blockConfirmationShortcut(event)) return;
+      if (unreadCommand !== null) {
+        event.preventDefault();
+        event.stopPropagation();
+        navigateUnread(unreadCommand);
+        return;
+      }
       if (traversalDirection !== null) {
         navigateToRowKey(
           resolveAdjacentThreadId({
@@ -3595,6 +3652,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     keybindings,
     navigateToDraft,
     navigateToThread,
+    navigateUnread,
     orderedRowKeys,
     routeRowKey,
     routeThreadRef,

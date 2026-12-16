@@ -1,6 +1,7 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -36,6 +37,8 @@ vi.mock(import("~/state/server"), async (original) => {
     { key: "mod+1", command: "thread.jump.1", when: "!previewFocus" },
     { key: "ctrl+e", command: "thread.next", when: "!terminalFocus" },
     { key: "ctrl+q", command: "thread.previous", when: "!terminalFocus" },
+    { key: "mod+alt+]", command: "thread.unread.next", when: "!terminalFocus" },
+    { key: "mod+alt+[", command: "thread.unread.previousInProject", when: "!terminalFocus" },
   ]);
   return { ...actual, primaryServerKeybindingsAtom: Atom.make(keybindings) };
 });
@@ -86,4 +89,32 @@ it("keeps custom thread shortcuts working after the composer takes focus", async
   input.focus();
   await userEvent.keyboard("{Meta>}1{/Meta}");
   expect(router.history.location.pathname).toBe(path(second.id));
+});
+
+it("jumps to unread results in both directions from the composer", async () => {
+  const current = threadWithHistory("thread-a", 1);
+  const read = threadWithHistory("thread-b", 1);
+  const lastVisitedAt = DateTime.makeUnsafe("2026-01-01T00:00:00.000Z");
+  const unread = { ...threadWithHistory("thread-c", 1), lastVisitedAt };
+  const otherUnread = { ...threadWithHistory("thread-d", 1), lastVisitedAt };
+  using _environment = installFakeEnvironment([current, read, unread, otherUnread]);
+  using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  await page.viewport(1400, 900);
+  const path = (id: string) => `/${ENVIRONMENT_ID}/${id}`;
+  const router = getRouter(createMemoryHistory({ initialEntries: [path(current.id)] }));
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+
+  const composer = page.getByTestId("composer-editor");
+  await userEvent.click(composer);
+  await userEvent.keyboard("{Meta>}{Alt>}[BracketLeft]{/Alt}{/Meta}");
+  await vi.waitFor(() => expect(router.history.location.pathname).toBe(path(otherUnread.id)));
+
+  await userEvent.click(composer);
+  await userEvent.keyboard("{Meta>}{Alt>}[BracketRight]{/Alt}{/Meta}");
+  await vi.waitFor(() => expect(router.history.location.pathname).toBe(path(unread.id)));
 });

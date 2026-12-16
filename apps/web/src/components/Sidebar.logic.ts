@@ -1119,6 +1119,23 @@ export function orderItemsByPreferredIds<TItem, TId>(input: {
   return [...ordered, ...remaining];
 }
 
+export function resolveUnreadThread<T>(input: {
+  threads: readonly T[];
+  currentIndex: number;
+  direction: ThreadTraversalDirection;
+  isUnread: (thread: T) => boolean;
+}): T | undefined {
+  const { threads, currentIndex, direction, isUnread } = input;
+  if (currentIndex === -1) {
+    return direction === "next" ? threads.find(isUnread) : threads.findLast(isUnread);
+  }
+  const before = threads.slice(0, currentIndex);
+  const after = threads.slice(currentIndex + 1);
+  return direction === "next"
+    ? (after.find(isUnread) ?? before.find(isUnread))
+    : (before.findLast(isUnread) ?? after.findLast(isUnread));
+}
+
 export function resolveAdjacentThreadId<T>(input: {
   threadIds: readonly T[];
   currentThreadId: T | null;
